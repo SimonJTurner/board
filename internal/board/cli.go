@@ -223,7 +223,7 @@ func inferProjectFromGitRepo() (string, error) {
 
 func runProject(store *Store, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: board project <list|delete|archive> ...")
+		return errors.New("usage: board project <list|delete|archive> [args]")
 	}
 	switch args[0] {
 	case "list":
@@ -291,7 +291,7 @@ func runReindex(store *Store, args []string) error {
 
 func runIssue(store *Store, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: board issue <create|claim|assign|update|note|delete|list|next|show> ...")
+		return errors.New("usage: board issue <create|claim|assign|update|note|delete|list|next|show> [args]")
 	}
 	handlers := map[string]func(*Store, []string) error{
 		"create": runIssueCreate,
