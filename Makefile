@@ -1,18 +1,21 @@
-GO_BUILD=go build -o board ./cmd/board
-GO_TEST=go test ./...
-GO_INSTALL=go install ./cmd/board
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -s -w -X github.com/SimonJTurner/board/internal/board.Version=$(VERSION)
 
-.PHONY: all build test install install-skill update release
+.PHONY: all build test lint install install-skill update release release-major release-minor
 all: test build
 
 build:
-	$(GO_BUILD)
+	go build -ldflags "$(LDFLAGS)" -o board ./cmd/board
 
 test:
-	$(GO_TEST)
+	go test -race ./...
+
+lint:
+	go vet ./...
+	go run honnef.co/go/tools/cmd/staticcheck@2025.1.1 ./...
 
 install:
-	$(GO_INSTALL)
+	go install -ldflags "$(LDFLAGS)" ./cmd/board
 
 install-skill:
 	scripts/install-skill.sh

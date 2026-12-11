@@ -1,6 +1,8 @@
 package board
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,13 +21,15 @@ const releaseBaseURL = "https://github.com"
 
 func runUpdate(args []string) error {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	repo := fs.String("repo", "", "path to local agent-board repository")
-	releaseRepo := fs.String("release-repo", "", "GitHub owner/repo for releases (default: SimonJTurner/board)")
+	repo := fs.String("repo", "", "path to local board repository (builds with go install)")
+	releaseRepo := fs.String("release-repo", "", "GitHub owner/repo for releases (default: "+defaultReleaseRepo+")")
+	noVerify := fs.Bool("no-verify", false, "skip SHA-256 verification against the release's checksums.txt (unsafe)")
+	force := fs.Bool("force", false, "download even when already on the latest version")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("usage: board update [--repo /path/to/board] [--release-repo owner/repo]")
+		return errors.New("usage: board update [--repo /path/to/board] [--release-repo owner/repo] [--no-verify] [--force]")
 	}
 
 	// Local repo only when explicitly requested (for contributors testing)
@@ -41,16 +45,20 @@ func runUpdate(args []string) error {
 	if err != nil {
 		return err
 	}
-	asset, err := releaseAssetName()
+	asset := releaseAssetName()
+	if *noVerify {
+		fmt.Fprintln(os.Stderr, "warning: --no-verify set; the downloaded binary will not be checksum-verified")
+	}
+	res, err := downloadReleaseAsset(releaseBaseURL, rRepo, asset, downloadOptions{verify: !*noVerify, currentVersion: Version, force: *force})
 	if err != nil {
 		return err
 	}
-	version, err := downloadReleaseAsset(rRepo, asset)
-	if err != nil {
-		return err
+	if res.upToDate {
+		fmt.Printf("board is already up to date (%s)\n", res.version)
+		return nil
 	}
-	if version != "" {
-		fmt.Printf("updated board to %s from %s (%s)\n", version, rRepo, asset)
+	if res.version != "" {
+		fmt.Printf("updated board to %s from %s (%s)\n", res.version, rRepo, asset)
 	} else {
 		fmt.Printf("updated board executable from release %s (%s)\n", rRepo, asset)
 	}
@@ -71,15 +79,19 @@ func installFromRepo(repoPath string) error {
 
 const defaultReleaseRepo = "SimonJTurner/board"
 
+// resolveReleaseRepo picks the release repo from the flag, then
+// BOARD_RELEASE_REPO, then the default. It deliberately never looks at the
+// current directory's git remote: running "board update" inside some other
+// repository must not install that repository's binaries.
 func resolveReleaseRepo(explicit string) (string, error) {
-	if repo, err := normalizeReleaseRepo(explicit); err == nil && repo != "" {
-		return repo, nil
-	}
-	if repo, err := normalizeReleaseRepo(os.Getenv("BOARD_RELEASE_REPO")); err == nil && repo != "" {
-		return repo, nil
-	}
-	if repo, err := inferReleaseRepoFromGit(); err == nil && repo != "" {
-		return repo, nil
+	for _, candidate := range []string{explicit, os.Getenv("BOARD_RELEASE_REPO")} {
+		repo, err := normalizeReleaseRepo(candidate)
+		if err != nil {
+			return "", err
+		}
+		if repo != "" {
+			return repo, nil
+		}
 	}
 	return defaultReleaseRepo, nil
 }
@@ -92,9 +104,6 @@ func normalizeReleaseRepo(value string) (string, error) {
 	value = strings.TrimSuffix(value, ".git")
 	if strings.HasPrefix(value, "https://") || strings.HasPrefix(value, "http://") {
 		parts := strings.Split(value, "/")
-		if len(parts) < 2 {
-			return "", fmt.Errorf("invalid release repo url: %s", value)
-		}
 		value = strings.Join(parts[len(parts)-2:], "/")
 	}
 	if strings.HasPrefix(value, "git@") {
@@ -108,70 +117,139 @@ func normalizeReleaseRepo(value string) (string, error) {
 	return value, nil
 }
 
-func inferReleaseRepoFromGit() (string, error) {
-	cmd := exec.Command("git", "remote", "get-url", "origin")
-	out, err := cmd.Output()
-	if err != nil {
-		// Fall through to default
-		return "", nil
-	}
-	repo, err := normalizeReleaseRepo(string(out))
-	if err != nil {
-		return "", err
-	}
-	return repo, nil
-}
-
 // releaseAssetName returns the GitHub release asset name for the running binary's
 // platform (e.g. board-darwin-arm64). We use runtime.GOOS/GOARCH, not "go env",
 // because we overwrite the current executable—so we must fetch the same OS/arch
 // as the binary that is running, or the next run will be the wrong format.
-func releaseAssetName() (string, error) {
+func releaseAssetName() string {
 	suffix := ""
 	if runtime.GOOS == "windows" {
 		suffix = ".exe"
 	}
-	return fmt.Sprintf("board-%s-%s%s", runtime.GOOS, runtime.GOARCH, suffix), nil
+	return fmt.Sprintf("board-%s-%s%s", runtime.GOOS, runtime.GOARCH, suffix)
 }
 
-// downloadReleaseAsset fetches the asset from the repo's latest release, installs it,
-// and returns the release tag (e.g. "v0.2.0") from the redirect URL, or "" if not found.
-func downloadReleaseAsset(repo, asset string) (version string, err error) {
-	downloadURL := fmt.Sprintf("%s/%s/releases/latest/download/%s", releaseBaseURL, repo, asset)
-	client := http.Client{Timeout: 30 * time.Second}
+const checksumsAssetName = "checksums.txt"
+
+type downloadOptions struct {
+	verify         bool
+	currentVersion string
+	force          bool
+	// exePath overrides the executable to replace (tests).
+	exePath string
+}
+
+type downloadResult struct {
+	version  string
+	upToDate bool
+}
+
+// downloadReleaseAsset fetches the asset from the repo's latest release,
+// verifies it against the release's checksums.txt, and replaces the running
+// executable. The release tag is read from the redirect URL.
+func downloadReleaseAsset(baseURL, repo, asset string, opts downloadOptions) (downloadResult, error) {
+	client := http.Client{Timeout: 60 * time.Second}
+	downloadURL := fmt.Sprintf("%s/%s/releases/latest/download/%s", baseURL, repo, asset)
 	resp, err := client.Get(downloadURL)
 	if err != nil {
-		return "", fmt.Errorf("failed to download release asset: %w", err)
+		return downloadResult{}, fmt.Errorf("failed to download release asset: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("release asset request returned %d", resp.StatusCode)
+		return downloadResult{}, fmt.Errorf("release asset request returned %d (%s)", resp.StatusCode, downloadURL)
 	}
-	if v := parseReleaseTagFromURL(resp.Request.URL); v != "" {
-		version = v
+	version := parseReleaseTagFromURL(resp.Request.URL)
+	if !opts.force && version != "" && opts.currentVersion != "" && opts.currentVersion != "dev" &&
+		strings.TrimPrefix(version, "v") == strings.TrimPrefix(opts.currentVersion, "v") {
+		return downloadResult{version: version, upToDate: true}, nil
 	}
-	tmp, err := os.CreateTemp("", "board-update-*")
+
+	exe := opts.exePath
+	if exe == "" {
+		if exe, err = os.Executable(); err != nil {
+			return downloadResult{}, err
+		}
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+	}
+
+	// Stage the download next to the executable so the final rename never
+	// crosses filesystems (EXDEV from /tmp to /usr/local/bin on Linux).
+	tmp, err := os.CreateTemp(filepath.Dir(exe), ".board-update-*")
 	if err != nil {
-		return "", err
+		return downloadResult{}, fmt.Errorf("cannot write next to %s: %w", exe, err)
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		return "", err
-	}
-	if err := tmp.Chmod(0o755); err != nil {
-		return "", err
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	hasher := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, hasher), resp.Body); err != nil {
+		tmp.Close()
+		return downloadResult{}, err
 	}
 	if err := tmp.Close(); err != nil {
-		return "", err
+		return downloadResult{}, err
 	}
-	exe, err := os.Executable()
+
+	if opts.verify {
+		sumsURL := fmt.Sprintf("%s/%s/releases/latest/download/%s", baseURL, repo, checksumsAssetName)
+		if version != "" {
+			sumsURL = fmt.Sprintf("%s/%s/releases/download/%s/%s", baseURL, repo, version, checksumsAssetName)
+		}
+		want, err := fetchChecksum(&client, sumsURL, asset)
+		if err != nil {
+			return downloadResult{}, fmt.Errorf("cannot verify download: %w (use --no-verify to skip, unsafe)", err)
+		}
+		got := hex.EncodeToString(hasher.Sum(nil))
+		if !strings.EqualFold(got, want) {
+			return downloadResult{}, fmt.Errorf("checksum mismatch for %s: got %s, want %s", asset, got, want)
+		}
+	}
+
+	if err := os.Chmod(tmpName, 0o755); err != nil {
+		return downloadResult{}, err
+	}
+	if err := replaceExecutable(tmpName, exe); err != nil {
+		return downloadResult{}, err
+	}
+	return downloadResult{version: version}, nil
+}
+
+// fetchChecksum downloads a sha256sum-style checksums file and returns the
+// hash listed for asset.
+func fetchChecksum(client *http.Client, url, asset string) (string, error) {
+	resp, err := client.Get(url)
 	if err != nil {
 		return "", err
 	}
-	if err := os.Rename(tmp.Name(), exe); err != nil {
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s returned %d", url, resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
 		return "", err
 	}
-	return version, nil
+	for _, line := range strings.Split(string(b), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == asset {
+			return fields[0], nil
+		}
+	}
+	return "", fmt.Errorf("%s has no entry for %s", checksumsAssetName, asset)
+}
+
+// replaceExecutable moves src over dst. Windows cannot overwrite a running
+// executable, so the old one is moved aside first.
+func replaceExecutable(src, dst string) error {
+	if runtime.GOOS == "windows" {
+		old := dst + ".old"
+		_ = os.Remove(old)
+		if err := os.Rename(dst, old); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return os.Rename(src, dst)
 }
 
 // parseReleaseTagFromURL extracts the release tag from a GitHub release download URL,

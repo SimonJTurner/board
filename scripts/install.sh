@@ -60,6 +60,23 @@ if ! curl -fsSL "${BASE_URL}/${FILENAME}" -o "${TMP}/board"; then
   exit 1
 fi
 
+# Verify the SHA-256 against the release's checksums.txt.
+if curl -fsSL "${BASE_URL}/checksums.txt" -o "${TMP}/checksums.txt" 2>/dev/null; then
+  WANT=$(awk -v f="$FILENAME" '$2 == f || $2 == "*"f {print $1}' "${TMP}/checksums.txt")
+  if command -v sha256sum >/dev/null 2>&1; then
+    GOT=$(sha256sum "${TMP}/board" | awk '{print $1}')
+  else
+    GOT=$(shasum -a 256 "${TMP}/board" | awk '{print $1}')
+  fi
+  if [ -z "$WANT" ] || [ "$WANT" != "$GOT" ]; then
+    echo "Checksum verification failed for ${FILENAME} (want ${WANT:-none}, got ${GOT})." >&2
+    exit 1
+  fi
+  echo "Checksum verified."
+else
+  echo "Warning: release has no checksums.txt; skipping verification." >&2
+fi
+
 chmod +x "${TMP}/board"
 
 # Verify downloaded binary matches this machine (catches wrong-arch installs e.g. from CI/shared paths)

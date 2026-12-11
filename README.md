@@ -1,16 +1,17 @@
 # agent-board
 
+[![CI](https://github.com/SimonJTurner/board/actions/workflows/ci.yml/badge.svg)](https://github.com/SimonJTurner/board/actions/workflows/ci.yml)
 [![Go 1.24+](https://img.shields.io/badge/Go-1.24+-00ADD8?logo=go)](https://go.dev/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/SimonJTurner/board?include_prereleases)](https://github.com/SimonJTurner/board/releases)
 
 Small local Go CLI for Trello-style issue tracking for agent workflows.
 
-**Agents / automation:** See [AGENT.md](AGENT.md) for `--json` output, project inference, and example flows (create, pull next, show, assign, update). For Claude Code or Codex, `make install-skill` links the [board skill](skills/board/SKILL.md) into `~/.claude/skills` and `~/.agents/skills`.
+**Agents / automation:** see [AGENT.md](AGENT.md) for `--json` output shapes and example flows. For Claude Code or Codex, `make install-skill` links the [board skill](skills/board/SKILL.md) into `~/.claude/skills` and `~/.agents/skills`.
 
 ## Quick start
 
-One-line install (no Go or repo clone required):
+One-line install (no Go or repo clone required; the binary is checked against the release's `checksums.txt`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/SimonJTurner/board/main/scripts/install.sh | sh
@@ -20,173 +21,112 @@ Then:
 
 ```bash
 board init
-board issue next
+board issue create --title "First task" --description "..."
+board issue claim --assignee me
 ```
 
-Other options: install from this repo (requires [Go 1.24+](#requirements)) with `go install ./cmd/board`, or [download a release](https://github.com/SimonJTurner/board/releases) and put the binary in your PATH.
-
-## Requirements
-
-- **Go 1.24+** (see [go.mod](go.mod))
+Other options: `go install github.com/SimonJTurner/board/cmd/board@latest` (requires Go 1.24+), or [download a release](https://github.com/SimonJTurner/board/releases) and put the binary in your `PATH`.
 
 ## Storage
-Each project lives at:
 
-`~/.board/<project>/`
-
-You can override the board root with an absolute path by setting **`BOARD_STORAGE_DIR`** (e.g. `export BOARD_STORAGE_DIR=/var/board`). If set, it must be an absolute path.
+Each project lives at `~/.board/<project>/`. Set **`BOARD_STORAGE_DIR`** to an absolute path to use a different root.
 
 ```
 ~/.board/
 ├── _archive/              # archived projects (board project archive)
 │   └── <archived-project>/
-│       ├── board.json
-│       └── *.md
 └── <project>/
-    ├── board.json         # metadata index only
-    └── <SLUG>_<NUMBER>_<TITLE_SLUG>.md   # issue files
+    ├── board.json         # metadata index
+    ├── .lock              # serialises concurrent writers
+    └── <SLUG>_<NUMBER>_<TITLE_SLUG>.md   # one file per issue, e.g. FOO_1001_create_some_feature.md
 ```
 
-Example issue filename:
-- `FOO_1001_create_some_feature.md`
+Project names may not contain `/` or `\`, start with `.` or `_`, or contain control characters.
 
-## Issue fields
-Issue markdown stores:
-- `Title`
-- `Status`
-- `Description`
-- `Assignee`
-- timestamps
+Every write takes an exclusive lock on the project, so several agents can safely create, claim and update issues at the same time.
 
-Allowed statuses:
-- `todo`
-- `in_progress`
-- `done`
-- `cancelled`
+## Issues
 
-Transitions are unrestricted.
+Each issue markdown file stores the title, status, assignee, priority, timestamps and description (the body).
+
+- **Statuses:** `todo`, `in_progress`, `done`, `cancelled`. Any status can move to any other.
+- **Priority:** an integer, default 0. `issue next` and `issue claim` take the highest priority first, then the lowest number.
+- **Referring to an issue:** use the full ID (`DEMO_1002_api_login`), the short ID (`DEMO_1002`) or the number (`1002`). IDs don't change when the title does, and numbers are never reused.
+- **Title and assignee** must be a single line.
 
 ## Commands
-- `board init [project]` (if omitted, uses current git repo folder name)
-- `board project list [--archived]`
-- `board project delete <name>`
-- `board project archive <name>`
-- `board update [--repo /path/to/board] [--release-repo SimonJTurner/board]`
-- `board issue create [project] --title "..." --description "..." [--assignee "..."] [--json]`
-- `board issue assign [project] <issue-id> --assignee "..." [--status ...] [--json]`
-- `board issue update [project] <issue-id> [--status ...] [--title ...] [--description ...] [--json]`
-- `board issue list [project] [--status <status>] [--limit <N>] [--json]` (if project omitted, uses current git repo folder name)
-- `board issue next [project] [--json]` (same as `issue list --status todo --limit 1`)
-- `board issue show [project] <issue-id> [--json]` (full issue including description)
-- `board watch [project] [--interval 2s] [--hook-cmd "your-command"] [--plain]` (if omitted, uses current git repo folder name)
-- `board completion <bash|zsh>` — print shell completion script
+
+| Command | Notes |
+| -- | -- |
+| `board init [project]` | |
+| `board project list [--archived]` | |
+| `board project archive <name>` | moves to `_archive/` |
+| `board project delete <name>` | |
+| `board issue create [project] --title … [--description … \| --description-file path\|-] [--assignee …] [--priority N] [--json]` | |
+| `board issue claim [project] --assignee … [--json]` | atomically takes the next unassigned `todo` and sets it `in_progress`; `null` when there is none |
+| `board issue assign [project] <issue> --assignee … [--status …] [--json]` | fails if someone else holds it |
+| `board issue update [project] <issue> [--status …] [--title …] [--description … \| --description-file …] [--assignee …] [--priority N] [--json]` | the description is replaced whole |
+| `board issue note [project] <issue> (--text … \| --text-file path\|-) [--author …] [--json]` | appends a timestamped note to the description |
+| `board issue delete [project] <issue> [--json]` | |
+| `board issue list [project] [--status …] [--assignee …] [--sort number\|priority] [--limit N] [--json]` | |
+| `board issue next [project] [--json]` | an array of 0 or 1; read-only (use `claim` to take it) |
+| `board issue show [project] <issue> [--json]` | full issue including the description |
+| `board reindex [project] [--json]` | rebuilds `board.json` from the issue files after hand edits |
+| `board watch [project] [--interval 2s] [--hook-cmd "cmd"] [--hook-timeout 30s] [--plain]` | |
+| `board update [--release-repo owner/repo] [--no-verify] [--force] [--repo /path]` | |
+| `board version` | |
+| `board completion <bash\|zsh>` | |
+
+When the project is left out, it is taken from the current git repository's folder name. Flags and positional arguments can come in any order.
+
+## Watch
+
+By default `watch` opens an interactive TUI:
+
+- `j` / `k` move the selection
+- `Enter` opens issue details. In the details view, `Enter` opens the issue file in `$EDITOR` (default `vim`). When the editor closes, the board is reindexed so the edit reaches `board.json` and the watchers.
+- `b` goes back, `q` quits
+
+The footer always shows how many issues are still `todo`. Use `--plain` for one line per event instead.
+
+`--hook-cmd` runs once per event with the event JSON on stdin. Hooks run in order on a background worker, so a slow hook never stalls the watch. A hook is killed after `--hook-timeout`. Hook failures are logged and do not stop the watch.
+
+Event types (`internal/board/types.go`): `issue_created`, `issue_status_changed`, `issue_assignee_changed`, `issue_title_changed`, `issue_description_changed`, `issue_priority_changed`, `issue_deleted`.
+
+`watch` compares `board.json` snapshots. If you edit issue files outside the TUI, run `board reindex` so the change is picked up.
 
 ## Shell completion
 
-Tab completion is available for commands, subcommands, project names, issue IDs, and flags.
-
-**Bash:** add to your `~/.bashrc` or `~/.bash_profile`:
-```bash
-source <(board completion bash)
-```
-
-**Zsh:** add to your `~/.zshrc`:
-```bash
-source <(board completion zsh)
-```
-
-**From this repo:** you can source the wrapper script (detects bash vs zsh):
-```bash
-source scripts/board-completion.sh
-```
-
-Requires `board` to be on your PATH. Completions use your board storage (e.g. `~/.board` or `BOARD_STORAGE_DIR`) for project and issue suggestions.
-
-## Watch behavior
-By default, `watch` launches an interactive TUI:
-- `j` / `k` moves selection
-- `Enter` opens issue details; in details view, `Enter` opens the issue file in `$EDITOR` (fallback `vim`)
-- `b` goes back from details
-- `q` quits
-
-The bottom footer is sticky and always shows remaining `todo` count.
-
-Use `--plain` to disable TUI and print one line per event.
-
-Hooks still work in both modes: `--hook-cmd` receives JSON event payload on stdin.
-
-Event types are defined in `internal/board/types.go` via constants and `DefaultEnabledEventTypes`:
-- `issue_created`
-- `issue_status_changed`
-- `issue_assignee_changed`
-- `issue_title_changed`
-- `issue_description_changed`
-
-Hook failures are best-effort and logged; they do not stop watch execution.
-
-Note: watch currently diffs `board.json` metadata. Manual edits directly to issue markdown files may not be detected unless metadata is also updated through CLI commands.
-
-## Build/test/install helpers
-Run `make` targets instead of remembering each Go flag.
+Add one of these to your shell's rc file:
 
 ```bash
-make build    # builds ./cmd/board -> board
-make test     # runs go test ./...
-make install  # runs go install ./cmd/board
-make update   # runs board update
-make release        # tags/pushes a new semantic version (default patch bump)
-make release-major  # bump major version (can still override via MAJOR/MINOR/PATCH)
-make release-minor  # bump minor version (can still override via MAJOR/MINOR/PATCH)
+source <(board completion bash)   # ~/.bashrc
+source <(board completion zsh)    # ~/.zshrc
 ```
-Ensure your Go bin directory is in `PATH`.
 
-## Update installed executable
-By default, `board update` fetches the latest binary from the GitHub releases (SimonJTurner/board):
+From this repo you can also `source scripts/board-completion.sh`, which picks the right shell for you.
+
+## Updating
+
+`board update` downloads the latest release from `SimonJTurner/board` for the running binary's OS and architecture. It checks the download's SHA-256 against the release's `checksums.txt` before replacing the binary, and does nothing if you're already on the latest version. To use a fork, pass `--release-repo owner/repo` or set `BOARD_RELEASE_REPO`. The current directory's git remote is never used. Contributors can run `board update --repo /path/to/board` to build from a local clone.
+
+**If you get `zsh: exec format error: board`**, the binary on your `PATH` was built for a different OS or architecture. Reinstall with the one-line installer above.
+
+## Development
+
 ```bash
-board update
+make build    # ./board, with the version from git describe
+make test     # go test -race ./...
+make lint     # go vet + staticcheck
+make install  # go install with version ldflags
 ```
 
-**If you get `zsh: exec format error: board`** — the binary in your PATH is for a different OS/arch (e.g. a Linux binary on macOS). You can’t run `board update` until it’s fixed. Reinstall on this machine with:
-```bash
-curl -fsSL https://raw.githubusercontent.com/SimonJTurner/board/main/scripts/install.sh | sh
-```
-Or, if you use Go: `go install github.com/SimonJTurner/board/cmd/board@latest`
+CI (`.github/workflows/ci.yml`) runs vet, staticcheck, race tests and cross-compiles on every push and PR.
 
-To use a different release repo (e.g. a fork):
-```bash
-BOARD_RELEASE_REPO=owner/repo board update
-# or
-board update --release-repo owner/repo
-```
+## Releases
 
-For local contributors testing changes from a clone:
-```bash
-board update --repo /path/to/board
-```
-
-## GitHub releases
-Pushing a semantic version tag (e.g. `v0.2.0`) triggers `.github/workflows/release.yml`, which creates a GitHub Release with auto-generated release notes and uploads the built binaries. Asset names are `board-<GOOS>-<GOARCH>` (with `.exe` on Windows), e.g.:
-```
-board-linux-amd64
-board-linux-arm64
-board-darwin-amd64
-board-darwin-arm64
-board-windows-amd64.exe
-```
-
-Install by downloading the matching asset and moving it into your `PATH`:
-```bash
-curl -L https://github.com/SimonJTurner/board/releases/latest/download/board-$(go env GOOS)-$(go env GOARCH) -o board
-chmod +x board
-mv board /usr/local/bin/
-```
-
-The release workflow runs `go test ./...`, cross-compiles these artifacts, and uploads them for every pushed tag in `.github/workflows/release.yml`. With releases published, `board update` without `--repo` pulls the right binary from GitHub automatically (or you can pass `BOARD_RELEASE_REPO` to target a different repo).
-
-`make release` / `scripts/release.sh` now rounds up the latest `vX.Y.Z` tag, bumps patch, tags and pushes. Use `make release-minor` or `make release-major` to bump the minor/major version before tagging. Override the next version manually with `MAJOR`, `MINOR`, or `PATCH`, e.g. `MAJOR=1 PATCH=0 make release`.
-
-Project archives live in `~/.board/_archive` so they are skipped from `board project list` unless you pass `--archived`. The new `board project archive <name>` command moves the project into that folder for safekeeping.
+`make release` (or `release-minor` / `release-major`) bumps the latest `vX.Y.Z` tag and pushes it. You can override parts with `MAJOR=1 PATCH=0 make release`. Pushing the tag triggers `.github/workflows/release.yml`, which runs the tests, cross-compiles `board-<GOOS>-<GOARCH>` binaries (`.exe` on Windows) with the version embedded, writes `checksums.txt`, and publishes everything as a GitHub Release.
 
 ## License
 
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+MIT. See [LICENSE](LICENSE).

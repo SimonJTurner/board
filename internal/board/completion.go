@@ -65,19 +65,42 @@ func splitCompLine(line string) []string {
 	return out
 }
 
+var statusValues = []string{StatusTodo, StatusInProgress, StatusDone, StatusCancelled}
+
+// issueSubFlags lists the flags of each issue subcommand for completion.
+var issueSubFlags = map[string][]string{
+	"create": {"--title", "--description", "--description-file", "--assignee", "--priority", "--json"},
+	"claim":  {"--assignee", "--json"},
+	"assign": {"--assignee", "--status", "--json"},
+	"update": {"--title", "--status", "--description", "--description-file", "--assignee", "--priority", "--json"},
+	"note":   {"--text", "--text-file", "--author", "--json"},
+	"delete": {"--json"},
+	"list":   {"--status", "--assignee", "--sort", "--limit", "--json"},
+	"next":   {"--json"},
+	"show":   {"--json"},
+}
+
+// issueSubTakesID reports whether an issue subcommand takes "[project] <issue>".
+var issueSubTakesID = map[string]bool{"assign": true, "update": true, "note": true, "delete": true, "show": true}
+
 func completeWords(store *Store, words []string, cword int, prefix string) []string {
 	// words[0] is "board", words[1] is subcommand, etc.
 	if cword <= 0 {
 		return nil
 	}
 	if cword == 1 {
-		return filterPrefix([]string{"init", "project", "update", "issue", "watch", "help", "-h", "--help"}, prefix)
+		return filterPrefix([]string{"init", "project", "reindex", "update", "version", "issue", "watch", "completion", "help"}, prefix)
 	}
-	cmd := words[1]
-	switch cmd {
+	prevWord := ""
+	if cword-1 < len(words) {
+		prevWord = words[cword-1]
+	}
+	switch words[1] {
 	case "init":
+		return nil
+	case "reindex":
 		if cword == 2 {
-			return filterPrefix(projectList(store), prefix)
+			return filterPrefix(append(projectList(store), "--json"), prefix)
 		}
 		return nil
 	case "project":
@@ -92,89 +115,50 @@ func completeWords(store *Store, words []string, cword int, prefix string) []str
 		}
 		return nil
 	case "update":
+		return filterPrefix([]string{"--repo", "--release-repo", "--no-verify", "--force"}, prefix)
+	case "completion":
 		if cword == 2 {
-			return filterPrefix([]string{"--repo", "--release-repo"}, prefix)
+			return filterPrefix([]string{compShellBash, compShellZsh}, prefix)
 		}
 		return nil
 	case "issue":
 		if cword == 2 {
-			return filterPrefix([]string{"create", "assign", "update", "list", "next", "show"}, prefix)
+			return filterPrefix([]string{"create", "claim", "assign", "update", "note", "delete", "list", "next", "show"}, prefix)
 		}
 		sub := words[2]
-		if sub == "create" {
-			if cword == 3 {
-				out := append([]string(nil), projectList(store)...)
-				out = append(out, "--title", "--description", "--assignee", "--json")
-				return filterPrefix(out, prefix)
-			}
+		flags, ok := issueSubFlags[sub]
+		if !ok {
 			return nil
 		}
-		if sub == "list" || sub == "next" {
-			if cword == 3 {
-				out := append([]string(nil), projectList(store)...)
-				out = append(out, "--status", "--limit", "--json")
-				return filterPrefix(out, prefix)
-			}
-			if cword >= 3 {
-				for i := 3; i < len(words); i++ {
-					if words[i] == "--status" && i+1 < len(words) && (i+1 == cword || strings.HasPrefix(words[i+1], "-")) {
-						if i+1 == cword {
-							return filterPrefix([]string{StatusTodo, StatusInProgress, StatusDone, StatusCancelled}, prefix)
-						}
-						break
-					}
-				}
-			}
-			return nil
+		if prevWord == "--status" {
+			return filterPrefix(statusValues, prefix)
 		}
-		if sub == "assign" || sub == "update" || sub == "show" {
-			// [project] <issue-id> or <issue-id> then flags
-			if cword == 3 {
-				// could be project or issue-id
-				out := append([]string(nil), projectList(store)...)
-				issues := issueIDsForProjects(store, nil)
-				out = append(out, issues...)
-				return filterPrefix(out, prefix)
-			}
-			if cword == 4 {
-				// if words[3] was project, this is issue-id; else we're in flags
-				if len(projectList(store)) > 0 && sliceContains(projectList(store), words[3]) {
-					return filterPrefix(issueIDsForProject(store, words[3]), prefix)
-				}
-				flags := []string{"--assignee", "--status", "--json"}
-				if sub == "update" {
-					flags = []string{"--title", "--description", "--assignee", "--status", "--json"}
-				}
-				if sub == "show" {
-					flags = []string{"--json"}
-				}
-				return filterPrefix(flags, prefix)
-			}
-			if cword == 5 && (sub == "assign" || sub == "update") {
-				for i := 3; i < len(words); i++ {
-					if words[i] == "--status" && i+1 == cword {
-						return filterPrefix([]string{StatusTodo, StatusInProgress, StatusDone, StatusCancelled}, prefix)
-					}
-				}
-			}
-			return nil
+		if prevWord == "--sort" {
+			return filterPrefix([]string{"number", "priority"}, prefix)
 		}
-		return nil
+		if cword == 3 {
+			out := append([]string(nil), projectList(store)...)
+			if issueSubTakesID[sub] {
+				out = append(out, issueIDsForProjects(store, nil)...)
+			}
+			return filterPrefix(append(out, flags...), prefix)
+		}
+		if cword == 4 && issueSubTakesID[sub] && sliceContains(projectList(store), words[3]) {
+			return filterPrefix(issueIDsForProject(store, words[3]), prefix)
+		}
+		return filterPrefix(flags, prefix)
 	case "watch":
 		if cword == 2 {
-			out := append([]string(nil), projectList(store)...)
-			out = append(out, "--interval", "--hook-cmd", "--plain")
-			return filterPrefix(out, prefix)
+			return filterPrefix(append(projectList(store), "--interval", "--hook-cmd", "--hook-timeout", "--plain"), prefix)
 		}
-		return nil
-	case "help", "-h", "--help":
-		return nil
+		return filterPrefix([]string{"--interval", "--hook-cmd", "--hook-timeout", "--plain"}, prefix)
 	}
 	return nil
 }
 
+// projectList returns active (non-archived) projects for completion.
 func projectList(store *Store) []string {
-	list, err := store.ListProjects(true)
+	list, err := store.ListProjects(false)
 	if err != nil {
 		return nil
 	}

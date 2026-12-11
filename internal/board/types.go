@@ -22,6 +22,8 @@ const (
 	EventIssueAssigneeChanged    = "issue_assignee_changed"
 	EventIssueTitleChanged       = "issue_title_changed"
 	EventIssueDescriptionChanged = "issue_description_changed"
+	EventIssuePriorityChanged    = "issue_priority_changed"
+	EventIssueDeleted            = "issue_deleted"
 )
 
 // DefaultEnabledEventTypes centralizes event enablement so opting out later is
@@ -32,6 +34,8 @@ var DefaultEnabledEventTypes = map[string]bool{
 	EventIssueAssigneeChanged:    true,
 	EventIssueTitleChanged:       true,
 	EventIssueDescriptionChanged: true,
+	EventIssuePriorityChanged:    true,
+	EventIssueDeleted:            true,
 }
 
 type BoardMeta struct {
@@ -49,6 +53,7 @@ type IssueMeta struct {
 	Title               string    `json:"title"`
 	Status              string    `json:"status"`
 	Assignee            string    `json:"assignee,omitempty"`
+	Priority            int       `json:"priority,omitempty"`
 	DescriptionChecksum string    `json:"description_checksum"`
 	UpdatedAt           time.Time `json:"updated_at"`
 }
@@ -59,6 +64,7 @@ type IssueDoc struct {
 	Title       string    `json:"title"`
 	Status      string    `json:"status"`
 	Assignee    string    `json:"assignee,omitempty"`
+	Priority    int       `json:"priority,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	Description string    `json:"description"`
@@ -84,5 +90,7 @@ type Event struct {
 	NewAssignee string    `json:"new_assignee,omitempty"`
 	OldTitle    string    `json:"old_title,omitempty"`
 	NewTitle    string    `json:"new_title,omitempty"`
+	OldPriority int       `json:"old_priority,omitempty"`
+	NewPriority int       `json:"new_priority,omitempty"`
 	Timestamp   time.Time `json:"timestamp"`
 }
