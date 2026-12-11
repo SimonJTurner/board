@@ -126,6 +126,10 @@ func (h *hookRunner) run(ev Event) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", h.cmd)
 	cmd.Stdin = bytes.NewReader(b)
+	isolateHook(cmd)
+	// Stop waiting for output pipes shortly after a kill, even if some
+	// grandchild escaped the process group and still holds them open.
+	cmd.WaitDelay = 2 * time.Second
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("watch: hook timed out after %s (%s)", h.timeout, h.cmd)
