@@ -365,8 +365,13 @@ func releaseServer(t *testing.T, asset string, body []byte, checksums []byte) *h
 		name := strings.TrimPrefix(r.URL.Path, "/o/r/releases/latest/download/")
 		http.Redirect(w, r, "/o/r/releases/download/v9.9.9/"+name, http.StatusFound)
 	})
+	// Like GitHub, the tagged URL redirects again to a CDN URL without the tag.
 	mux.HandleFunc("/o/r/releases/download/v9.9.9/", func(w http.ResponseWriter, r *http.Request) {
-		switch strings.TrimPrefix(r.URL.Path, "/o/r/releases/download/v9.9.9/") {
+		name := strings.TrimPrefix(r.URL.Path, "/o/r/releases/download/v9.9.9/")
+		http.Redirect(w, r, "/cdn/objects/"+name+"?token=x", http.StatusFound)
+	})
+	mux.HandleFunc("/cdn/objects/", func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/cdn/objects/") {
 		case asset:
 			_, _ = w.Write(body)
 		case checksumsAssetName:

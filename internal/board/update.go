@@ -148,7 +148,21 @@ type downloadResult struct {
 // verifies it against the release's checksums.txt, and replaces the running
 // executable. The release tag is read from the redirect URL.
 func downloadReleaseAsset(baseURL, repo, asset string, opts downloadOptions) (downloadResult, error) {
-	client := http.Client{Timeout: 60 * time.Second}
+	// GitHub redirects latest/download -> releases/download/<tag>/<asset> ->
+	// a CDN URL without the tag, so record the tag from the redirect chain.
+	version := ""
+	client := http.Client{
+		Timeout: 60 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if v := parseReleaseTagFromURL(req.URL); v != "" && version == "" {
+				version = v
+			}
+			return nil
+		},
+	}
 	downloadURL := fmt.Sprintf("%s/%s/releases/latest/download/%s", baseURL, repo, asset)
 	resp, err := client.Get(downloadURL)
 	if err != nil {
@@ -158,7 +172,9 @@ func downloadReleaseAsset(baseURL, repo, asset string, opts downloadOptions) (do
 	if resp.StatusCode != http.StatusOK {
 		return downloadResult{}, fmt.Errorf("release asset request returned %d (%s)", resp.StatusCode, downloadURL)
 	}
-	version := parseReleaseTagFromURL(resp.Request.URL)
+	if version == "" {
+		version = parseReleaseTagFromURL(resp.Request.URL)
+	}
 	if !opts.force && version != "" && opts.currentVersion != "" && opts.currentVersion != "dev" &&
 		strings.TrimPrefix(version, "v") == strings.TrimPrefix(opts.currentVersion, "v") {
 		return downloadResult{version: version, upToDate: true}, nil
