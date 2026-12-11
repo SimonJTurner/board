@@ -9,6 +9,12 @@ Releases are published at [GitHub Releases](https://github.com/SimonJTurner/boar
 
 ## [Unreleased]
 
+### Fixed
+
+- `board update` reads the release tag from the redirect chain (GitHub's final CDN URL has no tag), so it reports the version, skips the download when already up to date, and verifies against that tag's `checksums.txt`.
+
+## [0.7.0] - 2026-12-11
+
 ### Security
 
 - Project names are validated: `board project delete ..` (or `.`, `_archive`, `a/b`) no longer deletes directories outside the project. Destructive commands also require the target to hold a `board.json`.
@@ -34,9 +40,9 @@ Releases are published at [GitHub Releases](https://github.com/SimonJTurner/boar
 - CI workflow (vet, staticcheck, race tests, cross-compile) on pushes and PRs. Release binaries embed their version and ship `checksums.txt`.
 - CHANGELOG.md (this file).
 
-## [0.1.4] - (see GitHub Releases)
+## Earlier releases
 
-Earlier releases: see [releases page](https://github.com/SimonJTurner/board/releases) for full history.
+See the [releases page](https://github.com/SimonJTurner/board/releases) for v0.6.2 and earlier.
 
-[Unreleased]: https://github.com/SimonJTurner/board/compare/v0.1.4...HEAD
-[0.1.4]: https://github.com/SimonJTurner/board/releases/tag/v0.1.4
+[Unreleased]: https://github.com/SimonJTurner/board/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/SimonJTurner/board/releases/tag/v0.7.0
