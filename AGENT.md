@@ -1,99 +1,38 @@
 # Agent usage guide
 
-This document describes how to use the `board` CLI from scripts and AI agents. Use `--json` for machine-readable output and rely on project inference when running inside a git repo.
+How scripts and AI agents should drive `board`. The rules and the command table for Claude Code and Codex live in the skill, [skills/board/SKILL.md](skills/board/SKILL.md). This page covers the output contract.
 
-## Project inference
+## Output contract
 
-When run from inside a git repository, these commands infer the project from the repo folder name. You can omit the project argument:
+- Add `--json` to any `issue` command or to `reindex`, and stdout holds only JSON.
+- Exit code 0 means success. On failure the exit code is non-zero, the message goes to stderr, and stdout should not be parsed.
 
-- `board issue create`
-- `board issue list`
-- `board issue next`
-- `board issue show`
-- `board issue assign`
-- `board issue update`
-- `board watch`
+| Command | JSON on stdout |
+| -- | -- |
+| `issue create`, `assign`, `update`, `note`, `delete` | one `IssueMeta` (for `delete`, the issue that was removed) |
+| `issue claim` | one `IssueMeta`, or `null` when nothing is left to claim |
+| `issue list` | an array of `IssueMeta` |
+| `issue next` | an array of 0 or 1 `IssueMeta` |
+| `issue show` | `IssueMeta` fields plus `description`, `created_at`, `file` |
+| `reindex` | `{added, updated, removed, skipped}`, each an array of strings |
 
-Example: from `~/code/my-app` (git root), `board issue next` uses project `my-app`.
+`IssueMeta` fields: `id`, `number`, `file`, `title`, `status`, `assignee` (omitted when empty), `priority` (omitted when 0), `description_checksum`, `updated_at`.
 
-## JSON output (`--json`)
+## Issue references
 
-Append `--json` to get structured JSON on stdout. Errors still go to stderr; exit code 0 means success.
+`<issue>` can be the full ID (`DEMO_1002_api_login`), the short ID (`DEMO_1002`) or the number (`1002`).
 
-| Command | JSON shape |
-|--------|------------|
-| `issue create` | Single `IssueMeta` object |
-| `issue assign` | Single `IssueMeta` object |
-| `issue update` | Single `IssueMeta` object |
-| `issue list` | Array of `IssueMeta` |
-| `issue next` | Array of 0 or 1 `IssueMeta` |
-| `issue show` | Single object: `IssueMeta` fields plus `description`, `created_at`, `updated_at`, `file` |
+## Several agents on one board
 
-`IssueMeta` fields: `id`, `number`, `file`, `title`, `status`, `assignee`, `updated_at`.
-
-## Typical agent flows
-
-### Create an issue
+Writes are serialised by a per-project lock, so agents never lose each other's changes. To take work, use `issue claim`. It picks the next unassigned `todo` issue, assigns it and sets it `in_progress` in one step, so two agents never get the same issue. Running `issue next` and then `issue assign` is not atomic: another agent can take the issue in between, and your `assign` then fails.
 
 ```bash
-board issue create --title "Implement login" --description "Add OAuth flow" --json
+id=$(board issue claim demo --assignee "$ME" --json | jq -r '.id // empty')
+[ -n "$id" ] || exit 0                                  # nothing to do
+board issue show demo "$id" --json | jq -r .description
+board issue note demo "$id" --text "Started; plan: ..." --author "$ME"
+# … work …
+board issue update demo "$id" --status done --json
 ```
 
-With explicit project:
-
-```bash
-board issue create my-project --title "Implement login" --description "Add OAuth flow" --json
-```
-
-### Get the next todo issue (pull one)
-
-```bash
-board issue next --json
-```
-
-Returns an array of 0 or 1 issue. Parse the first element for `id`, `title`, `description` (use `issue show` for full body).
-
-### Show full issue by ID
-
-```bash
-board issue show <issue-id> --json
-```
-
-Returns full issue including `description`, `file` path, and timestamps.
-
-### Assign and start working
-
-```bash
-board issue assign <issue-id> --assignee "agent-1" --status in_progress --json
-```
-
-### Update status or fields
-
-```bash
-board issue update <issue-id> --status done --json
-board issue update <issue-id> --description "Updated body" --json
-```
-
-### List issues (filtered)
-
-```bash
-board issue list --status todo --limit 5 --json
-board issue list --status in_progress --json
-```
-
-## Exit codes and stderr
-
-- **0**: success; with `--json`, JSON is on stdout only.
-- **Non-zero**: failure; error message on stderr. Do not parse stdout as JSON.
-
-## One-shot workflow example
-
-```bash
-# From repo root
-board init                                    # once per project
-ISSUE=$(board issue next --json | jq -r '.[0].id')
-board issue show "$ISSUE" --json              # get full issue
-board issue assign "$ISSUE" --assignee "bot" --status in_progress --json
-# ... do work ...
-board issue update "$ISSUE" --status done --json
-```
+Pass long text with `--description-file path` or `--text-file path`. Use `-` as the path to read from stdin.

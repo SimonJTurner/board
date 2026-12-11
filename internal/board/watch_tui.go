@@ -18,11 +18,15 @@ type tuiContextDoneMsg struct{}
 type tuiEditorDoneMsg struct {
 	err error
 }
+type tuiHookErrMsg struct {
+	err error
+}
 
 type watchTUIModel struct {
 	ctx        context.Context
 	store      *Store
 	cfg        WatchConfig
+	hooks      *hookRunner
 	prev       BoardMeta
 	board      BoardMeta
 	selected   int
@@ -35,12 +39,7 @@ type watchTUIModel struct {
 }
 
 func WatchTUI(ctx context.Context, store *Store, cfg WatchConfig) error {
-	if cfg.Interval <= 0 {
-		cfg.Interval = 2 * time.Second
-	}
-	if cfg.EnableMap == nil {
-		cfg.EnableMap = DefaultEnabledEventTypes
-	}
+	cfg.applyDefaults()
 
 	initial, err := store.LoadBoard(cfg.Project)
 	if err != nil {
@@ -55,9 +54,36 @@ func WatchTUI(ctx context.Context, store *Store, cfg WatchConfig) error {
 		board:    initial,
 		selected: 0,
 	}
-	p := tea.NewProgram(m, tea.WithAltScreen())
+	var p *tea.Program
+	m.hooks = newHookRunner(cfg.HookCmd, cfg.HookTimeout, func(err error) {
+		if p != nil {
+			p.Send(tuiHookErrMsg{err: err})
+		}
+	})
+	defer m.hooks.Close()
+	p = tea.NewProgram(m, tea.WithAltScreen())
 	_, err = p.Run()
 	return err
+}
+
+// refresh reloads the board, emits events for whatever changed since the last
+// load, and keeps the selection and detail view in step.
+func (m *watchTUIModel) refresh() {
+	curr, err := m.store.LoadBoard(m.cfg.Project)
+	if err != nil {
+		m.statusLine = fmt.Sprintf("watch error: %v", err)
+		return
+	}
+	for _, ev := range diffIssues(m.prev, curr, m.cfg.EnableMap) {
+		m.hooks.Enqueue(ev)
+		m.statusLine = formatEventLine(ev)
+	}
+	m.prev = curr
+	m.board = curr
+	m.normalizeSelection()
+	if m.showDetail {
+		m.loadDetail()
+	}
 }
 
 func (m watchTUIModel) Init() tea.Cmd {
@@ -73,23 +99,11 @@ func (m watchTUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tuiContextDoneMsg:
 		return m, tea.Quit
 	case tuiTickMsg:
-		curr, err := m.store.LoadBoard(m.cfg.Project)
-		if err != nil {
-			m.statusLine = fmt.Sprintf("watch error: %v", err)
-			return m, tuiTick(m.cfg.Interval)
-		}
-		events := diffIssues(m.prev, curr, m.cfg.EnableMap)
-		for _, ev := range events {
-			emitEvent(ev, m.cfg.HookCmd, false)
-			m.statusLine = formatEventLine(ev)
-		}
-		m.prev = curr
-		m.board = curr
-		m.normalizeSelection()
-		if m.showDetail {
-			m.loadDetail()
-		}
+		m.refresh()
 		return m, tuiTick(m.cfg.Interval)
+	case tuiHookErrMsg:
+		m.statusLine = msg.err.Error()
+		return m, nil
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "q", "ctrl+c":
@@ -120,17 +134,18 @@ func (m watchTUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusLine = fmt.Sprintf("editor failed: %v", msg.err)
 			return m, nil
 		}
-		// Reload board + selected issue immediately after editing so the UI
-		// reflects any changes without waiting for the next tick.
-		curr, err := m.store.LoadBoard(m.cfg.Project)
+		// The editor changed the markdown file directly; sync board.json from it
+		// so the index, other commands and watchers see the edit.
+		res, err := m.store.Reindex(m.cfg.Project)
 		if err != nil {
-			m.statusLine = fmt.Sprintf("reload failed: %v", err)
+			m.statusLine = fmt.Sprintf("reindex failed: %v", err)
 			return m, nil
 		}
-		m.prev = curr
-		m.board = curr
-		m.normalizeSelection()
-		m.loadDetail()
+		m.refresh()
+		if len(res.Skipped) > 0 {
+			m.statusLine = "issue file not saved to index: " + strings.Join(res.Skipped, "; ")
+			return m, nil
+		}
 		m.statusLine = "saved issue changes"
 		return m, nil
 	default:
@@ -161,7 +176,11 @@ func (m watchTUIModel) View() string {
 			if i == m.selected {
 				cursor = ">"
 			}
-			line := fmt.Sprintf("%s #%d %s %s %s", cursor, issue.Number, statusIcon(issue.Status), issue.Status, issue.Title)
+			prio := ""
+			if issue.Priority != 0 {
+				prio = fmt.Sprintf(" [P%d]", issue.Priority)
+			}
+			line := fmt.Sprintf("%s #%d %s %s%s %s", cursor, issue.Number, statusIcon(issue.Status), issue.Status, prio, issue.Title)
 			if i == m.selected {
 				line = selectedStyle.Render(line)
 			}
@@ -258,6 +277,7 @@ func (m watchTUIModel) detailLines() []string {
 	lines = append(lines, wrapPrefixed("Title: ", doc.Title, m.contentWidth())...)
 	lines = append(lines, wrapPrefixed("Status: ", fmt.Sprintf("%s %s", statusIcon(doc.Status), doc.Status), m.contentWidth())...)
 	lines = append(lines, wrapPrefixed("Assignee: ", doc.Assignee, m.contentWidth())...)
+	lines = append(lines, wrapPrefixed("Priority: ", fmt.Sprintf("%d", doc.Priority), m.contentWidth())...)
 	lines = append(lines, "")
 	lines = append(lines, "Description:")
 	for _, ln := range strings.Split(doc.Description, "\n") {
