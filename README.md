@@ -6,7 +6,7 @@
 
 Small local Go CLI for Trello-style issue tracking for agent workflows.
 
-**Agents / automation:** See [AGENT.md](AGENT.md) for `--json` output, project inference, and example flows (create, pull next, show, assign, update).
+**Agents / automation:** See [AGENT.md](AGENT.md) for `--json` output, project inference, and example flows (create, pull next, show, assign, update). For Claude Code or Codex, `make install-skill` links the [board skill](skills/board/SKILL.md) into `~/.claude/skills` and `~/.agents/skills`.
 
 ## Quick start
 

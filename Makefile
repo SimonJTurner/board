@@ -2,7 +2,7 @@ GO_BUILD=go build -o board ./cmd/board
 GO_TEST=go test ./...
 GO_INSTALL=go install ./cmd/board
 
-.PHONY: all build test install update release
+.PHONY: all build test install install-skill update release
 all: test build
 
 build:
@@ -13,6 +13,9 @@ test:
 
 install:
 	$(GO_INSTALL)
+
+install-skill:
+	scripts/install-skill.sh
 
 update:
 	board update
